@@ -12,7 +12,8 @@ SCHEMA = '''
 CREATE TABLE IF NOT EXISTS lesson_assignments (
     room TEXT PRIMARY KEY REFERENCES playback_sessions(room),
     required_beats TEXT NOT NULL,
-    seats TEXT NOT NULL
+    seats TEXT NOT NULL,
+    hide_details INTEGER NOT NULL DEFAULT 0 CHECK (hide_details IN (0, 1))
 );
 CREATE TABLE IF NOT EXISTS known_attempts (
     attempt_id TEXT PRIMARY KEY,
@@ -29,18 +30,41 @@ class ListeningAssignment:
     playback_id: str
     brief: LessonBrief
     roster: LessonRoster
+    hide_listening_details: bool = False
 
 
-def open_lesson(db, room, edition_id, ranges, seats):
+def ensure_assignment_columns(db):
+    """Add columns introduced after the initial schema to existing databases."""
+    columns = {row['name'] for row in db.execute('PRAGMA table_info(lesson_assignments)')}
+    if 'hide_details' not in columns:
+        db.execute(
+            'ALTER TABLE lesson_assignments '
+            'ADD COLUMN hide_details INTEGER NOT NULL DEFAULT 0 CHECK (hide_details IN (0, 1))'
+        )
+
+
+def privacy_proof(assignment: ListeningAssignment) -> dict:
+    """Fixed proof fields handed to the seat end so it can adjudicate a clearance."""
+    return {
+        'edition_id': assignment.brief.edition_id,
+        'required_beats': list(assignment.brief.required_beats),
+        'hide_listening_details': assignment.hide_listening_details,
+    }
+
+
+def open_lesson(db, room, edition_id, ranges, seats, *, hide_listening_details=False):
     edition = get_frozen_edition(db, edition_id)
     brief = build_lesson_brief(edition, ranges)
     roster = build_roster(seats)
     session = create_session(db, room, edition)
     db.execute(
-        'INSERT INTO lesson_assignments VALUES (?, ?, ?)',
-        (room, encode(brief.required_beats), encode(roster.seats)),
+        'INSERT INTO lesson_assignments (room, required_beats, seats, hide_details) '
+        'VALUES (?, ?, ?, ?)',
+        (room, encode(brief.required_beats), encode(roster.seats), 1 if hide_listening_details else 0),
     )
-    return ListeningAssignment(room, session.playback_id, brief, roster)
+    return ListeningAssignment(
+        room, session.playback_id, brief, roster, bool(hide_listening_details),
+    )
 
 
 def get_assignment(db, room):
@@ -50,7 +74,8 @@ def get_assignment(db, room):
         raise Problem(404, 'unknown_assignment')
     brief = LessonBrief(session.edition_id, tuple(json.loads(row['required_beats'])))
     roster = LessonRoster(tuple(json.loads(row['seats'])))
-    return ListeningAssignment(room, session.playback_id, brief, roster)
+    hide = bool(row['hide_details']) if 'hide_details' in row.keys() else False
+    return ListeningAssignment(room, session.playback_id, brief, roster, hide)
 
 
 def get_seat_assignment(db, room, seat):

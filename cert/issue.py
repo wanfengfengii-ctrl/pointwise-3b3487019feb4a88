@@ -31,6 +31,20 @@ class AttemptSettlement:
     receipt_id: str | None
 
 
+# Teacher-facing fields for hide-details sessions only.  No provenance, no
+# per-beat order, no seat/playback internals beyond the fixed proof number.
+PRIVACY_VIEW_FIELDS = ('attempt_id', 'status', 'receipt_id', 'edition_id')
+
+
+def public_settlement_view(result: AttemptSettlement, edition_id: str) -> dict:
+    return {
+        'attempt_id': result.attempt_id,
+        'status': result.status,
+        'receipt_id': result.receipt_id,
+        'edition_id': edition_id,
+    }
+
+
 def get_settlement(db, room, attempt_id):
     row = db.execute(
         'SELECT snapshot FROM settlements WHERE room = ? AND attempt_id = ?', (room, attempt_id),
@@ -38,7 +52,10 @@ def get_settlement(db, room, attempt_id):
     if row is None:
         return None
     fields = json.loads(row['snapshot'])
-    fields['provenance'] = tuple(PlayedBeat(**item) for item in fields['provenance'])
+    fields['provenance'] = tuple(PlayedBeat(**item) for item in fields.get('provenance', ()))
+    # Redacted hide-details snapshots carry proof markers outside the dataclass.
+    fields.pop('edition_id', None)
+    fields.pop('privacy_redacted', None)
     return AttemptSettlement(**fields)
 
 
@@ -54,6 +71,22 @@ def record_settlement(db, assignment, seat, attempt_id, decision: EligibilityDec
             assignment.room, attempt_id, seat, assignment.playback_id,
             decision.status, decision.provenance, receipt_id,
         )
+        if getattr(assignment, 'hide_listening_details', False):
+            edition_id = assignment.brief.edition_id
+            public = public_settlement_view(result, edition_id)
+            # The receipt readback is the teacher's first-certificate record:
+            # it stores exactly the four allowed fields.
+            if receipt_id is not None:
+                store_receipt(db, receipt_id, assignment.room, attempt_id, public)
+            # The settlement row keeps business keys for the completion roster
+            # but never any beat-level personal provenance.
+            stored = {**asdict(result), 'edition_id': edition_id, 'privacy_redacted': True}
+            stored['provenance'] = []
+            db.execute(
+                'INSERT INTO settlements VALUES (?, ?, ?, ?, ?)',
+                (assignment.room, attempt_id, decision.status, receipt_id, encode(stored)),
+            )
+            return result
         snapshot = asdict(result)
         if receipt_id is not None:
             store_receipt(db, receipt_id, assignment.room, attempt_id, snapshot)

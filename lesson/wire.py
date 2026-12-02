@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from contextlib import contextmanager
+from dataclasses import dataclass
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler
 from urllib.error import HTTPError
@@ -18,6 +19,13 @@ class Problem(Exception):
 class Unavailable(Problem):
     def __init__(self):
         super().__init__(503, 'service_unavailable')
+
+
+@dataclass(frozen=True)
+class Reply:
+    """A successful route result carrying an explicit HTTP status (e.g. 202)."""
+    status: int
+    body: dict
 
 
 def object_value(value):
@@ -99,6 +107,27 @@ def request_json(base, path, *, body=None, query=None):
         raise Unavailable() from error
 
 
+def request_json_status(base, path, *, body=None):
+    """Like request_json but returns ``(status, payload)`` for every HTTP reply."""
+    if body is None:
+        payload = None
+    else:
+        payload = encode(body).encode('utf-8')
+    request = Request(base + path, data=payload, headers={'Content-Type': 'application/json'})
+    opener = build_opener(ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=5) as response:
+            return response.status, json.load(response)
+    except HTTPError as error:
+        try:
+            detail = json.load(error)
+        except (OSError, ValueError, HTTPException, KeyError, TypeError):
+            detail = {'error': 'invalid_error_body'}
+        return error.code, detail
+    except (OSError, ValueError, HTTPException) as error:
+        raise Unavailable() from error
+
+
 class JsonHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.handle_json('GET')
@@ -136,7 +165,10 @@ class JsonHandler(BaseHTTPRequestHandler):
             if boundary is not None and boundary('after', path.path, body):
                 self.close_connection = True
                 return
-            status = 200
+            if isinstance(result, Reply):
+                status, result = result.status, result.body
+            else:
+                status = 200
         except Problem as error:
             status, result = error.status, {'error': error.code}
         payload = encode(result).encode('utf-8')

@@ -23,10 +23,10 @@ def dispatch_played_beat(client, seats, played: PlayedBeat):
     return tuple(results)
 
 
-def notify_playback_end(client, seats, session):
+def notify_playback_end(client, seats, session, proof=None):
     for seat in seats:
         try:
-            client.end(session.room, seat, session.playback_id, session.position)
+            client.end(session.room, seat, session.playback_id, session.position, proof=proof)
         except Unavailable:
             # A later evidence request carries the same durable terminal position.
             continue

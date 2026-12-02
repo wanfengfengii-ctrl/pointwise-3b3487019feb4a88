@@ -10,12 +10,15 @@ from broadcast.session import get_session
 from broadcast.transport import advance_playback, pause_playback, resume_playback
 from cert import issue, receipts
 from cert.closeout import settle_attempt
+from cert.issue import public_settlement_view
 from cert.receipts import get_receipt
 from edition import freeze, revisions
 from edition.freeze import freeze_edition, get_frozen_edition
 from edition.revisions import get_revision, register_revision
 from lesson import assignment, sample_day
-from lesson.assignment import get_assignment, get_seat_assignment, open_lesson, remember_attempt
+from lesson.assignment import (ensure_assignment_columns, get_assignment,
+                              get_seat_assignment, open_lesson,
+                              privacy_proof, remember_attempt)
 from lesson.completion import build_completion_report
 from lesson.sample_day import initialize_sample_day
 from lesson.wire import JsonHandler, Problem, array, connect, text, transaction
@@ -55,8 +58,12 @@ class ClassroomHttpHandler(JsonHandler):
     @staticmethod
     def prepare(db, path, data):
         if path == '/open':
+            hide = data.get('hide_listening_details', False)
+            if type(hide) is not bool:
+                raise Problem(400, 'invalid_hide_listening_details')
             result = open_lesson(db, text(data, 'room'), text(data, 'edition_id'),
-                                 array(data, 'required'), array(data, 'seats'))
+                                 array(data, 'required'), array(data, 'seats'),
+                                 hide_listening_details=hide)
             return asdict(result)
         revision_id = text(data, 'revision_id')
         if path == '/revision':
@@ -67,15 +74,28 @@ class ClassroomHttpHandler(JsonHandler):
         room = text(data, 'room')
         client = self.server.seat_client
         if path == '/settle':
-            return asdict(settle_attempt(db, client, room, text(data, 'attempt_id')))
+            result = settle_attempt(db, client, room, text(data, 'attempt_id'))
+            assignment = get_assignment(db, room)
+            if assignment.hide_listening_details:
+                return public_settlement_view(result, assignment.brief.edition_id)
+            return asdict(result)
         if path == '/completion':
-            return asdict(build_completion_report(db, client, room))
+            report = build_completion_report(db, client, room)
+            assignment = get_assignment(db, room)
+            payload = asdict(report)
+            if assignment.hide_listening_details:
+                payload['rows'] = [
+                    public_settlement_view(row, assignment.brief.edition_id)
+                    for row in report.rows
+                ]
+            return payload
         action = text(data, 'action')
         if path == '/seat-action':
             seat = text(data, 'seat')
             attempt_id = text(data, 'attempt_id')
-            get_seat_assignment(db, room, seat)
-            result = client.action(get_session(db, room), seat, attempt_id, action)
+            assignment = get_seat_assignment(db, room, seat)
+            result = client.action(get_session(db, room), seat, attempt_id, action,
+                                  proof=privacy_proof(assignment))
             with transaction(db):
                 remember_attempt(db, room, seat, attempt_id)
             return result
@@ -93,6 +113,7 @@ def serve_classroom(database, seat_client, port=0, *, boundary=None):
     with connect(database) as db:
         db.executescript(''.join((revisions.SCHEMA, freeze.SCHEMA, session.SCHEMA, history.SCHEMA,
                                   assignment.SCHEMA, receipts.SCHEMA, issue.SCHEMA, sample_day.SCHEMA)))
+        ensure_assignment_columns(db)
     server = HTTPServer(('127.0.0.1', port), ClassroomHttpHandler)
     server.database = database
     server.seat_client = seat_client
@@ -115,6 +136,7 @@ def main():
             worker.start()
             try:
                 print(f'馆台 http://127.0.0.1:{board_server.server_port}', flush=True)
+                print(f'席端 http://127.0.0.1:{seat_server.server_port}', flush=True)
                 board_server.serve_forever()
             except KeyboardInterrupt:
                 pass

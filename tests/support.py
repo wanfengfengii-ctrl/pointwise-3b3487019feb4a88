@@ -54,12 +54,18 @@ class Hall:
     def get(self, path, **query):
         return request_json(self.base, path, query=query)
 
-    def open(self, room, edition_id, required=None, seats=None):
+    def open(self, room, edition_id, required=None, seats=None, hide=False):
         if required is None:
             required = [{'segment': 'opening', 'start': 1, 'end': 4}]
         if seats is None:
             seats = ['A', 'B']
-        return self.post('/open', room=room, edition_id=edition_id, required=required, seats=seats)
+        body = {'room': room, 'edition_id': edition_id, 'required': required, 'seats': seats}
+        if hide:
+            body['hide_listening_details'] = True
+        return self.post('/open', **body)
+
+    def clear_listening(self, room, seat, attempt_id, request_id):
+        return self.seat.clear_listening(room, seat, attempt_id, request_id)
 
     def action(self, room, seat, attempt_id, action='enter'):
         return self.post('/seat-action', room=room, seat=seat, attempt_id=attempt_id, action=action)

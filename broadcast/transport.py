@@ -5,6 +5,7 @@ from broadcast.dispatch import SeatDeliveryResult, dispatch_played_beat, notify_
 from broadcast.history import PlayedBeat, append_played_beat
 from broadcast.session import advance_position, get_session, set_transport_state
 from edition.freeze import get_frozen_edition
+from lesson.assignment import get_assignment
 from lesson.wire import Problem, transaction
 
 
@@ -14,6 +15,16 @@ class PlayResult:
     position: int
     played: PlayedBeat | None = None
     deliveries: tuple[SeatDeliveryResult, ...] = ()
+
+
+def completion_proof(db, session, edition):
+    assignment = get_assignment(db, session.room)
+    return {
+        'edition_id': edition.edition_id,
+        'required_beats': list(assignment.brief.required_beats),
+        'beat_count': len(edition.beats),
+        'hide_listening_details': assignment.hide_listening_details,
+    }
 
 
 def advance_playback(db, room, seats, client):
@@ -27,9 +38,10 @@ def advance_playback(db, room, seats, client):
         item = next_cue(session, edition)
         played = append_played_beat(db, session, edition, item)
         session = advance_position(db, session, item.last)
+        proof = completion_proof(db, session, edition) if item.last else None
     deliveries = dispatch_played_beat(client, seats, played)
     if item.last:
-        notify_playback_end(client, seats, session)
+        notify_playback_end(client, seats, session, proof)
     return PlayResult(session.state, session.position, played, deliveries)
 
 
