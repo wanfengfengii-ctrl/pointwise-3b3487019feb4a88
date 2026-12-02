@@ -1,0 +1,17 @@
+{
+  "sample_key": "evening-reading",
+  "revision": {
+    "revision_id": "night-r1",
+    "recording_id": "night-reading",
+    "segments": [{"segment": "opening", "length": 4}]
+  },
+  "beats": [
+    {"beat": 1, "segment": "opening", "offset": 1},
+    {"beat": 2, "segment": "opening", "offset": 2},
+    {"beat": 3, "segment": "opening", "offset": 3},
+    {"beat": 4, "segment": "opening", "offset": 4}
+  ],
+  "room": "reading-room",
+  "required": [{"segment": "opening", "start": 1, "end": 4}],
+  "seats": ["A", "B"]
+}
